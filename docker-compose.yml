@@ -1,0 +1,15 @@
+services:
+  app:
+    build: .
+    ports:
+      - "${APP_PORT:-3100}:3000"
+    env_file: .env          # berisi ANTHROPIC_API_KEY, AUTH_SECRET, APP_USER, APP_PASSWORD
+    environment:
+      DATABASE_URL: ""      # kosong = database file lokal di volume (cukup untuk uji). Isi URL Neon bila mau pakai Neon.
+      PGLITE_DIR: /data/pglite
+    volumes:
+      - appdata:/data       # riwayat chat & dokumen tetap ada setelah container dihentikan
+    restart: unless-stopped
+
+volumes:
+  appdata:
