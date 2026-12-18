@@ -129,6 +129,13 @@ function addUsage(usage: Usage, u: any) {
   usage.out += o;
 }
 
+/** Mengumpulkan semua file_id di dalam struktur hasil alat. */
+function walkIds(x: any, out: string[]) {
+  if (!x || typeof x !== 'object') return;
+  if (typeof x.file_id === 'string') out.push(x.file_id);
+  for (const v of Object.values(x)) walkIds(v, out);
+}
+
 /** Menjalankan pekerjaan sampai selesai. Tidak pernah melempar error: hasilnya ditulis ke tabel jobs. */
 export async function runJob(p: JobParams): Promise<void> {
   const usage: Usage = { in: 0, out: 0 };
@@ -201,6 +208,8 @@ async function skillsRun(p: JobParams, usage: Usage) {
   let messages: any[] = [{ role: 'user', content }];
   let container: any = { skills };
   const ids: string[] = [];
+  const trace: string[] = [];
+  let nudges = 0;
   let steps = 0;
   let lastWrite = 0;
 
@@ -253,9 +262,12 @@ async function skillsRun(p: JobParams, usage: Usage) {
     }
     addUsage(usage, { ...fin.usage, iterations: rawIterations ?? fin.usage?.iterations });
 
+    // Kumpulkan file_id dari SEMUA hasil alat sandbox (bash, editor teks, dst.), di kedalaman mana pun.
+    trace.push(`giliran ${turn + 1}: stop=${fin.stop_reason}; blok=${(fin.content as any[]).map((x) => x.type).join(',')}`);
     for (const b of fin.content as any[]) {
-      if (b.type === 'bash_code_execution_tool_result' && b.content?.type === 'bash_code_execution_result') {
-        for (const o of b.content.content || []) if (o?.file_id) ids.push(o.file_id);
+      if (typeof b?.type === 'string' && b.type.endsWith('_tool_result')) {
+        walkIds(b.content, ids);
+        trace.push(`${b.type}: ${JSON.stringify(b.content).slice(0, 350)}`);
       }
     }
     if (fin.container?.id) container = { id: fin.container.id, skills };
@@ -268,9 +280,20 @@ async function skillsRun(p: JobParams, usage: Usage) {
     if (fin.stop_reason === 'max_tokens' && !ids.length) {
       throw new Error('Hasil terpotong karena melebihi batas token keluaran. Naikkan GEN_MAX_TOKENS di .env atau kurangi jumlah slide/halaman.');
     }
+    // Selesai tanpa file: minta sekali lagi menyimpan hasil akhir di $OUTPUT_DIR.
+    if (!ids.length && nudges < 1 && turn < MAX_TURNS - 1) {
+      nudges++;
+      messages = [
+        ...messages,
+        { role: 'assistant', content: fin.content },
+        { role: 'user', content: [{ type: 'text', text: 'Belum ada file di $OUTPUT_DIR. Pastikan file akhir (' + p.formats.join(', ') + ') dibuat dan disimpan langsung di $OUTPUT_DIR (cek dengan ls), lalu selesaikan.' }] },
+      ];
+      await touch(p.jobId, 'Memastikan file tersimpan…', steps);
+      continue;
+    }
     break;
   }
-  if (!ids.length) throw new Error('Claude tidak menghasilkan file.');
+  if (!ids.length) throw new Error('Claude tidak menghasilkan file. Rincian: ' + trace.join(' | ').slice(0, 1500));
 
   await touch(p.jobId, 'Mengambil file hasil…', steps);
   const byName = new Map<string, string>(); // nama file -> file_id terakhir
